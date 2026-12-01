@@ -55,6 +55,15 @@ DEFAULTS = {
                              "config", "help", "cost", "model", "color", "resume", "context"],
     # Wake reopens closed sessions in tmux when their snooze fires.
     "reopen_on_wake": True,
+    # Watch every MR a session creates (glab mr create, the GitLab MCP's save_merge_request) and
+    # notify when someone else comments, approves, the pipeline fails, it conflicts, merges or closes.
+    "watch_created_mrs": True,
+    # Review bots whose comments count as activity on a watched MR although bot_pattern matches them.
+    "watch_bots": ["doxyme-auditor-agent"],
+    # On watched-MR activity, type a prompt into the session so it carries on by itself: into its
+    # tmux pane once it is idle and untouched for auto_continue_idle seconds, or by reopening it.
+    "auto_continue": False,
+    "auto_continue_idle": 120,
     # Prefix the tmux window of a snoozed session with ⏾ and of a due one with ⏰; restored afterwards.
     "tmux_window_marks": True,
     # Name every tmux window that hosts a running session after the session's subject, so the window

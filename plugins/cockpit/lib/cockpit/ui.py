@@ -6,7 +6,7 @@ import textwrap
 import time
 from collections import Counter
 
-from . import snooze
+from . import snooze, watch
 from .config import cfg
 from .index import find, primary_ticket, project_of, subject_of, ticket_url, title_of, verb_of
 from .registry import user_names
@@ -34,8 +34,16 @@ def fit(s, n):
     s = s or ""
     return (s[: n - 1] + "…") if len(s) > n else s.ljust(n)
 
+def _mr_column(st, watched):
+    """The MR column: the watched MRs behind an eye, else the first two the session named. The eye
+    is two cells wide but one character, so the column is padded one short."""
+    if watched:
+        return fit(watch.text(watched), 12)
+    return fit(" ".join("!" + m for m in st["mrs"][:2]), 13)
+
 def rows(states, mtimes, live, only_snoozed=False):
     snoozed = snooze.load()
+    watches = watch.load()
     if only_snoozed:
         states = [s for s in states if s["id"] in snoozed]
     def group(s):
@@ -59,7 +67,7 @@ def rows(states, mtimes, live, only_snoozed=False):
         out.append("\t".join([
             st["id"], marker, fit(_age(mtimes.get(st["id"], 0)), 4), fit(project_of(st), 12),
             fit(verb_of(st), 9), fit(subject_of(st, names.get(st["id"], "")), 60),
-            fit(" ".join("!" + m for m in st["mrs"][:2]), 13), DIM + " ".join([primary_ticket(st)] + _also(st)).strip() + RESET,
+            _mr_column(st, watches.get(st["id"])), DIM + " ".join([primary_ticket(st)] + _also(st)).strip() + RESET,
         ]))
     return out
 
@@ -110,6 +118,8 @@ def statusline_fields(state, session_id, repo_dir="", branch=""):
     snoozed = snooze.load()
     own = snoozed.get(session_id)
     own_text = (snooze.text(own, absolute=True) + ((" · " + own["reason"]) if own.get("reason") else "")) if own else ""
+    watching = watch.text(watch.load().get(session_id))
+    own_text = " · ".join(t for t in (own_text, watching) if t)
     due = sum(1 for e in snoozed.values() if snooze.is_due(e))
     # A session that created or dealt with MR links shows those, or nothing until they are fetched;
     # the checkout's branch MR is only a guess for sessions that never named one, since other
@@ -167,6 +177,15 @@ def preview(st, live):
             label("wakes on", snooze.triggers(e))
         if e.get("reason"):
             label("reason", e["reason"])
+    watched = watch.load().get(st["id"])
+    if watched:
+        print()
+        header("👁 watching")
+        for w in watched.values():
+            label("MR", "!%d %s" % (w["mr"]["iid"], w.get("mr_title", "")))
+            label("", w["mr"]["url"])
+            if w.get("notified"):
+                label("activity", w["notified"] + ((" · waiting: " + w["waiting"]) if w.get("waiting") else ""))
     if st["tickets"]:
         label("tickets", ", ".join(k for k, _ in Counter(st["tickets"]).most_common(6)))
     if st["mrs"]:

@@ -193,13 +193,18 @@ def index_sessions(force=False):
         cache = {"_schema": SCHEMA}
         force = True
     seen = set()
+    real_dirs = set()
     changed = force
-    for project_dir in sorted(os.listdir(PROJECTS)) if os.path.isdir(PROJECTS) else []:
+    # Real folders before symlinks: a project folder linked to another (two starting folders that
+    # share one session list) is read once, under its real name, so no session is listed twice.
+    names = os.listdir(PROJECTS) if os.path.isdir(PROJECTS) else []
+    for project_dir in sorted(names, key=lambda n: (os.path.islink(os.path.join(PROJECTS, n)), n)):
         if any(s in project_dir for s in SKIP_DIRS):
             continue
         full = os.path.join(PROJECTS, project_dir)
-        if not os.path.isdir(full):
+        if not os.path.isdir(full) or os.path.realpath(full) in real_dirs:
             continue
+        real_dirs.add(os.path.realpath(full))
         for name in os.listdir(full):
             if name.endswith(".jsonl"):
                 path = os.path.join(full, name)

@@ -85,3 +85,19 @@ class PastedMrLinks(unittest.TestCase):
         index.absorb_line(st, json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "see https://gitlab.com/g/b/-/merge_requests/180"}]}}, separators=(",", ":")))
         self.assertEqual(st["mr_urls_pasted"], ["https://gitlab.com/g/a/-/merge_requests/180"])
         self.assertIn("https://gitlab.com/g/b/-/merge_requests/180", st["mr_urls"])
+
+class LinkedProjectFolders(unittest.TestCase):
+    def test_a_folder_linked_to_another_lists_its_sessions_once(self):
+        import tempfile
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            projects = os.path.join(tmp, "projects")
+            real = os.path.join(projects, "-dev-core")
+            os.makedirs(real)
+            with open(os.path.join(real, "s1.jsonl"), "w") as f:
+                f.write(user("look at PROD-10977 please") + "\n")
+            os.symlink("-dev-core", os.path.join(projects, "-dev"))
+            with mock.patch.object(index, "PROJECTS", projects), mock.patch.object(index, "CACHE", os.path.join(tmp, "cache.json")):
+                states, _ = index.index_sessions(force=True)
+        self.assertEqual([s["id"] for s in states], ["s1"])
+        self.assertEqual(states[0]["project_dir"], "-dev-core")

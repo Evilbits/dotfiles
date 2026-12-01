@@ -2,6 +2,7 @@
 without tmux, a resume in this terminal or in a new Terminal/iTerm window."""
 import os
 import pwd
+import re
 import shlex
 import subprocess
 import tempfile
@@ -93,15 +94,16 @@ def origin_pane():
             return pane
     return own
 
-def launch_argv(st, live):
+def launch_argv(st, live, prompt=None):
     """The claude command that opens the session in a terminal: `attach <jobId>` for a session
-    running in the background, `--resume <id>` for a closed one. None when the session already has an
-    interactive process somewhere (resuming it would start a copy)."""
+    running in the background, `--resume <id>` for a closed one, with prompt as its first message
+    when given. None when the session already has an interactive process somewhere (resuming it
+    would start a copy)."""
     if live and live.get("kind") == "bg" and live.get("jobId"):
         return [CLAUDE_BIN, "attach", live["jobId"]]
     if live:
         return None
-    return [CLAUDE_BIN, "--resume", st["id"]]
+    return [CLAUDE_BIN, "--resume", st["id"]] + ([prompt] if prompt else [])
 
 HOLD = ' || { echo; echo "press Enter to close"; read -r _; }'
 
@@ -147,17 +149,21 @@ def remember(opened, sid, target):
         del opened[other]
     opened[sid] = {"target": target, "at": time.time()}
 
-def open_session(st, origin=None):
+def open_session(st, origin=None, prompt=None):
     """Jump to the session if it runs in a tmux pane, otherwise open it (attach to a background
     session, resume a closed one): in `origin` (a tmux pane, whatever it runs is replaced) when given,
-    else in a new window. Returns a phrase for the log."""
+    else in a new window. With a prompt, a closed session is resumed with it as the first message in
+    a window opened in the background, so the user's screen stays where it is; a running one is left
+    alone. Returns a phrase for the log, starting with 'resumed' when a prompt was delivered."""
     all_live = live_sessions()
     live = all_live.get(st["id"])
     in_tmux = available()
+    if prompt and live:
+        return "already running, not resumed"
     if live and in_tmux and live.get("tmux"):
         jump(live["tmux"])
         return "jumped to " + live["tmux"]
-    argv = launch_argv(st, live)
+    argv = launch_argv(st, live, prompt)
     if argv is None:
         msg = "already running in another terminal window; switch to it there"
         print(msg, file=sys.stderr)
@@ -175,6 +181,8 @@ def open_session(st, origin=None):
     # resume or attach there would start a copy or a second view, so jump to that window.
     opened = load_json(OPENED)
     prev = remembered_target(st["id"], opened.get(st["id"]), all_live)
+    if prev and prompt:
+        return "still starting at " + prev
     if prev:
         jump(prev)
         return "jumped to " + prev
@@ -189,12 +197,16 @@ def open_session(st, origin=None):
             save_json(OPENED, opened)
             return verb + " in place at " + target
     sess = session_for(cwd)
-    r = tmux("new-window", "-t", sess + ":", "-n", window_name(st, user_names().get(st["id"], "")), "-c", cwd, "-P", "-F", "#{session_name}:#{window_id}.#{pane_id}", cmd)
+    background = ["-d"] if prompt else []
+    r = tmux("new-window", *background, "-t", sess + ":", "-n", window_name(st, user_names().get(st["id"], "")), "-c", cwd, "-P", "-F", "#{session_name}:#{window_id}.#{pane_id}", cmd)
     target = r.stdout.strip()
     if target:
         remember(opened, st["id"], target)
         save_json(OPENED, opened)
-    tmux("switch-client", "-t", sess)
+    if not prompt:
+        tmux("switch-client", "-t", sess)
+    elif not target:
+        return "could not open a tmux window: " + (r.stderr.strip() or "unknown error")
     return verb + " in " + (target or sess)
 
 WINDOWS = os.path.join(STATE_DIR, "windows.json")
@@ -253,3 +265,109 @@ def mark_windows(states, snoozed, live):
         changed = True
     if changed:
         save_json(WINDOWS, remembered)
+
+SGR_RE = re.compile(r"\x1b\[([0-9;]*)m|\x1b\]8;[^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-9;?]*[A-Za-z]|(.)", re.S)
+# A prompt box border: a run of rules, the top one optionally carrying the session name near its end.
+RULE_RE = re.compile(r"^\s*─{8,}(?: .* ─+)?\s*$")
+PROMPT_MARKS = ("❯", ">")
+
+def _plain(line):
+    return "".join(m.group(2) or "" for m in SGR_RE.finditer(line))
+
+def _ghost(fg, dim):
+    """Text Claude draws in the prompt box but the user did not type: dimmed or grey placeholders
+    and suggestions. fg is ('basic', n), ('256', n), ('rgb', (r, g, b)) or None for the default."""
+    if dim:
+        return True
+    if not fg:
+        return False
+    kind, value = fg
+    if kind == "basic":
+        return value == 90
+    if kind == "256":
+        return value == 8 or value >= 232
+    r, g, b = value
+    return r == g == b
+
+def _sgr(params, fg, dim):
+    """Apply one SGR escape's parameters to the current foreground and dim state."""
+    codes = [int(c) if c.isdigit() else 0 for c in (params.split(";") if params else ["0"])]
+    i = 0
+    while i < len(codes):
+        c = codes[i]
+        if c == 0:
+            fg, dim = None, False
+        elif c == 2:
+            dim = True
+        elif c == 22:
+            dim = False
+        elif c == 39:
+            fg = None
+        elif c in (38, 48) and i + 1 < len(codes):
+            width = 2 if codes[i + 1] == 5 else 4 if codes[i + 1] == 2 else 0
+            if c == 38 and width == 2 and i + 2 < len(codes):
+                fg = ("256", codes[i + 2])
+            elif c == 38 and width == 4 and i + 4 < len(codes):
+                fg = ("rgb", tuple(codes[i + 2:i + 5]))
+            i += width
+        elif 30 <= c <= 37 or 90 <= c <= 97:
+            fg = ("basic", c)
+        i += 1
+    return fg, dim
+
+def typed_in_box(capture):
+    """What the user has typed into Claude's prompt box, from a `capture-pane -e` of its pane: ''
+    when the box is empty or shows only a placeholder, None when no prompt box is on screen (a
+    permission dialog, a menu or a selector is open instead)."""
+    lines = capture.rstrip("\n").split("\n")
+    rules = [i for i, l in enumerate(lines) if RULE_RE.match(_plain(l))]
+    if len(rules) < 2 or rules[-1] - rules[-2] < 2:
+        return None
+    box = lines[rules[-2] + 1:rules[-1]]
+    if not _plain(box[0]).lstrip().startswith(PROMPT_MARKS):
+        return None
+    typed, fg, dim = [], None, False
+    for line in box:
+        for m in SGR_RE.finditer(line):
+            if m.group(1) is not None:
+                fg, dim = _sgr(m.group(1), fg, dim)
+            elif m.group(2) and not _ghost(fg, dim):
+                typed.append(m.group(2))
+        typed.append("\n")
+    text = "".join(typed).strip()
+    for mark in PROMPT_MARKS:
+        if text.startswith(mark):
+            return text[len(mark):].strip()
+    return text
+
+def pane_ready(target, idle_seconds):
+    """None when a prompt can be typed into the pane without getting in the user's way, else why
+    not: the pane is gone or in copy mode, a key was pressed in it within idle_seconds, or its
+    prompt box holds a draft or is replaced by a dialog. tmux records key presses per client, so a
+    client showing this pane that was used recently counts as typing in it; a pane no client shows
+    cannot be typed into."""
+    pane = target.split(".")[-1]
+    if not pane_exists(target):
+        return "pane gone"
+    if tmux("display-message", "-p", "-t", pane, "#{pane_in_mode}").stdout.strip() == "1":
+        return "pane in copy mode"
+    now = time.time()
+    for line in tmux("list-clients", "-F", "#{client_activity}\t#{pane_id}").stdout.splitlines():
+        activity, _, shown = line.partition("\t")
+        if shown == pane and activity.isdigit() and now - int(activity) < idle_seconds:
+            return "typed there %ds ago" % (now - int(activity))
+    typed = typed_in_box(tmux("capture-pane", "-p", "-e", "-t", pane).stdout)
+    if typed is None:
+        return "no prompt box on screen (a dialog or menu is open)"
+    if typed:
+        return "a draft in the prompt box"
+    return None
+
+def type_prompt(target, text):
+    """Type text into the pane and submit it. The Enter goes separately, after a pause, so Claude
+    has taken the text in as one paste before it is submitted."""
+    pane = target.split(".")[-1]
+    if tmux("send-keys", "-t", pane, "-l", "--", text).returncode != 0:
+        return False
+    time.sleep(0.5)
+    return tmux("send-keys", "-t", pane, "Enter").returncode == 0

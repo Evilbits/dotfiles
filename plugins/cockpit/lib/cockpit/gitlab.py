@@ -100,18 +100,31 @@ def me():
             who = ""
     return who
 
-def snapshot(ref, user):
-    base = "projects/%s/merge_requests/%d" % (ref["project"], ref["iid"])
-    mr = get(ref["host"], base)
-    notes = get(ref["host"], base + "/notes?sort=desc&order_by=updated_at&per_page=50")
-    approvals = get(ref["host"], base + "/approvals")
+BASE_KEYS = ("state", "conflicts", "pipeline", "pipeline_id", "approvers", "max_note")
+
+def base(snap):
+    """The part of a snapshot kept as the baseline that later snapshots are compared with."""
+    return {k: snap[k] for k in BASE_KEYS}
+
+def snapshot(ref, user, keep=()):
+    """The MR as a watch sees it. Notes and approvals by the token owner never count, nor notes by
+    authors matching bot_pattern, except the review bots named in keep."""
+    base_path = "projects/%s/merge_requests/%d" % (ref["project"], ref["iid"])
+    mr = get(ref["host"], base_path)
+    notes = get(ref["host"], base_path + "/notes?sort=desc&order_by=updated_at&per_page=50")
+    approvals = get(ref["host"], base_path + "/approvals")
     bot = re.compile(cfg()["bot_pattern"], re.I) if cfg()["bot_pattern"] else None
-    others = [n for n in notes if not n.get("system") and n["author"]["username"] != user and not (bot and bot.search(n["author"]["username"]))]
+    keep = set(keep)
+    def counts(name):
+        return name != user and (name in keep or not (bot and bot.search(name)))
+    others = [n for n in notes if not n.get("system") and counts(n["author"]["username"])]
+    pipeline = mr.get("head_pipeline") or {}
     return {
         "state": mr.get("state"),
         "conflicts": bool(mr.get("has_conflicts")),
-        "pipeline": (mr.get("head_pipeline") or {}).get("status"),
-        "approvers": sorted(a["user"]["username"] for a in approvals.get("approved_by", [])),
+        "pipeline": pipeline.get("status"),
+        "pipeline_id": pipeline.get("id"),
+        "approvers": sorted(a["user"]["username"] for a in approvals.get("approved_by", []) if a["user"]["username"] != user),
         "max_note": max([n["id"] for n in notes] or [0]),
         "others": [(n["id"], n["author"]["username"]) for n in others],
         "title": mr.get("title", ""),
@@ -130,7 +143,9 @@ def events(entry, snap):
     for a in snap["approvers"]:
         if a not in base.get("approvers", []):
             ev.append("approved by " + a)
-    if snap["pipeline"] == "failed" and base.get("pipeline") != "failed":
+    # A pipeline that fails counts once; a later pipeline, started by a new push, can fail again.
+    new_pipeline = "pipeline_id" in base and snap.get("pipeline_id") != base["pipeline_id"]
+    if snap["pipeline"] == "failed" and (base.get("pipeline") != "failed" or new_pipeline):
         ev.append("pipeline failed")
     if snap["conflicts"] and not base.get("conflicts"):
         ev.append("has conflicts")

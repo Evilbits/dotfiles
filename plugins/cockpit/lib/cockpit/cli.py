@@ -7,7 +7,7 @@ import subprocess
 import sys
 import time
 
-from . import gitlab, snooze, ui, wake
+from . import gitlab, snooze, ui, wake, watch
 from .config import CLAUDE_BIN, HOME, KEYCHAIN_SERVICE, canonical, cfg, load_json, save_json, ticket_re
 from .index import find, index_sessions, one_session, primary_ticket, title_of, set_ticket
 from .registry import current_session_id, live_sessions
@@ -20,6 +20,9 @@ USAGE = """cockpit: a picker, snoozer and status line for Claude Code sessions.
                                        park a session until a time, until something happens on a
                                        GitLab MR, or whichever comes first. ID may be "current".
   cockpit --unsnooze ID
+  cockpit --watch ID MR-URL    tell the session about activity on an MR (done by itself for MRs
+                                       a session creates)
+  cockpit --unwatch ID [MR-URL]
   cockpit --ticket ID KEY|none  pin the ticket a session is filed under, or say it has none
   cockpit --due                snoozed sessions, due first
   cockpit --wake               run the minute check now
@@ -57,7 +60,7 @@ def do_snooze(session_id, words):
             snap = gitlab.snapshot(ref, gitlab.me())
             if snap["state"] != "opened":
                 print("note: !%d is already %s, so nothing on it will wake this snooze%s" % (ref["iid"], snap["state"], "" if until else "; add a duration or it never fires"))
-            entry.update(mr_title=snap["title"], mr_base={k: snap[k] for k in ("state", "conflicts", "pipeline", "approvers", "max_note")})
+            entry.update(mr_title=snap["title"], mr_base=gitlab.base(snap))
         except Exception as e:
             # GitLab unreachable right now: keep the snooze, let the minute job take the baseline.
             baseline_pending = True
@@ -78,6 +81,33 @@ def do_unsnooze(session_id):
     snooze.remove(session_id)
     print("unsnoozed")
     refresh_marks()
+
+def do_watch_hook(payload):
+    """PostToolUse: a tool call that created a merge request starts a watch on it for the session.
+    Headless runs (`claude -p`) are not watched; nobody resumes them."""
+    if not cfg()["watch_created_mrs"] or os.environ.get("CLAUDE_CODE_ENTRYPOINT", "cli") != "cli":
+        return
+    sid = payload.get("session_id", "")
+    url = watch.created_mr(payload.get("tool_name", ""), payload.get("tool_input"), payload.get("tool_response"))
+    ref = gitlab.mr_ref(url) if url and sid else None
+    if not ref:
+        return
+    watch.add(sid, ref)
+    wake.log("watching !%d for %s" % (ref["iid"], sid[:8]))
+    print(json.dumps({"systemMessage": "cockpit: watching !%d%s" % (ref["iid"], "; activity on it continues this session" if cfg()["auto_continue"] else "; activity on it sends a notification")}))
+
+def do_watch(session_id, url, on=True):
+    if session_id == "current":
+        session_id = current_session_id() or sys.exit("no Claude session in this tmux pane")
+    ref = gitlab.mr_ref(url) if url else None
+    if url and not ref:
+        sys.exit("only merge requests on %s can be watched" % cfg()["gitlab_host"])
+    if on:
+        watch.add(session_id, ref)
+        print("watching !%d" % ref["iid"])
+    else:
+        watch.remove(session_id, watch.key(ref) if ref else None)
+        print("unwatched" + (" !%d" % ref["iid"] if ref else ""))
 
 def do_ticket(session_id, key):
     states, _ = index_sessions()
@@ -317,6 +347,16 @@ def main(argv, me):
         do_snooze_prompt(rest[0])
     elif cmd == "--unsnooze" and rest:
         do_unsnooze(rest[0])
+    elif cmd == "--watch" and len(rest) >= 2:
+        do_watch(rest[0], rest[1])
+    elif cmd == "--unwatch" and rest:
+        do_watch(rest[0], rest[1] if len(rest) > 1 else "", on=False)
+    elif cmd == "--watch-hook":
+        try:
+            payload = json.load(sys.stdin)
+        except Exception:
+            payload = {}
+        do_watch_hook(payload if isinstance(payload, dict) else {})
     elif cmd == "--ticket" and len(rest) >= 2:
         do_ticket(rest[0], rest[1])
     elif cmd == "--due":
