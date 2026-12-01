@@ -190,13 +190,13 @@ def note(nid, user):
 class Snapshot(unittest.TestCase):
     """Only other people's activity, plus allowed review bots, wakes a watch."""
 
-    def snap(self, notes, approvers=(), pipeline=None, keep=()):
+    def snap(self, notes, approvers=(), pipeline=None, keep=(), merge_status="not_approved"):
         def fake_get(host, path):
             if path.endswith("/notes?sort=desc&order_by=updated_at&per_page=50"):
                 return notes
             if path.endswith("/approvals"):
                 return {"approved_by": [{"user": {"username": a}} for a in approvers]}
-            return {"state": "opened", "head_pipeline": pipeline, "title": "t"}
+            return {"state": "opened", "head_pipeline": pipeline, "title": "t", "detailed_merge_status": merge_status}
         with mock.patch.object(gitlab, "get", side_effect=fake_get):
             return gitlab.snapshot(gitlab.mr_ref(URL), "me", keep=keep)
 
@@ -217,6 +217,9 @@ class Snapshot(unittest.TestCase):
     def test_a_pipeline_started_by_its_own_push_does_not_wake(self):
         base = gitlab.base(self.snap([], pipeline={"id": 1, "status": "success"}))
         self.assertEqual(gitlab.events({"mr_base": base}, self.snap([], pipeline={"id": 2, "status": "running"})), [])
+
+    def test_the_merge_status_is_part_of_the_baseline(self):
+        self.assertEqual(gitlab.base(self.snap([], merge_status="mergeable"))["merge_status"], "mergeable")
 
 CAPTURE = ("some output\n\x1b[38;5;244m" + "─" * 40 + "\x1b[39m\n%s\n\x1b[38;5;244m" + "─" * 40 + "\x1b[39m\n"
            "  Opus · medium | repo\n  ⏵⏵ auto mode on\n")
@@ -381,6 +384,55 @@ class Wake(unittest.TestCase):
         self.tick()
         self.tick()
         self.assertEqual((self.typed, self.opened, len(self.notes)), ([], [], 1))
+
+    def merge_status(self, status="mergeable"):
+        self.snap = dict(self.snap, merge_status=status)
+
+    def test_ready_to_merge_notifies_once_without_a_prompt(self):
+        self.live = {SID: {"status": "idle", "tmux": "s:@1.%5"}}
+        self.merge_status("ci_still_running")
+        self.tick()
+        self.merge_status()
+        self.tick()
+        self.tick()
+        self.assertEqual((self.typed, self.opened), ([], []))
+        self.assertEqual(len(self.notes), 1)
+        self.assertIn("!187 ready to merge", self.notes[0])
+        self.assertEqual(watch.load()[SID][watch.key(gitlab.mr_ref(URL))]["mr_base"]["merge_status"], "mergeable")
+
+    def test_ready_to_merge_waits_for_no_one(self):
+        self.merge_status("ci_still_running")
+        self.tick()
+        self.merge_status()
+        self.tick()
+        self.tick()
+        self.assertEqual((self.opened, len(self.notes)), ([], 1))
+
+    def test_ready_to_merge_fires_again_after_a_drop_but_not_after_a_recheck(self):
+        self.merge_status("ci_still_running")
+        self.tick()
+        self.merge_status()
+        self.tick()
+        self.merge_status("checking")
+        self.tick()
+        self.merge_status()
+        self.tick()
+        self.assertEqual(len(self.notes), 1)
+        self.merge_status("discussions_not_resolved")
+        self.tick()
+        self.merge_status()
+        self.tick()
+        self.assertEqual(len(self.notes), 2)
+
+    def test_with_other_activity_the_prompt_mentions_it(self):
+        self.live = {SID: {"status": "idle", "tmux": "s:@1.%5"}}
+        self.merge_status("not_approved")
+        self.tick()
+        self.snap = dict(self.snap, approvers=["jane.doe"])
+        self.merge_status()
+        self.tick()
+        self.assertEqual(len(self.typed), 1)
+        self.assertIn("approved by jane.doe; ready to merge", self.typed[0][1])
 
     def test_an_mr_already_merged_when_first_seen_is_dropped(self):
         self.snap = dict(self.snap, state="merged")

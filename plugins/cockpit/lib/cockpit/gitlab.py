@@ -1,4 +1,5 @@
-"""Just enough GitLab to watch a merge request: state, notes by others, approvals, pipeline."""
+"""Just enough GitLab to watch a merge request: state, notes by others, approvals, pipeline, and
+whether it is ready to merge."""
 import json
 import os
 import re
@@ -100,11 +101,23 @@ def me():
             who = ""
     return who
 
-BASE_KEYS = ("state", "conflicts", "pipeline", "pipeline_id", "approvers", "max_note")
+BASE_KEYS = ("state", "conflicts", "pipeline", "pipeline_id", "approvers", "max_note", "merge_status")
+
+# Merge statuses GitLab passes through while it re-checks an MR, such as after the target branch
+# moves; they say nothing about whether it is still ready.
+RECHECKING = ("unchecked", "checking", "preparing", "approvals_syncing")
 
 def base(snap):
     """The part of a snapshot kept as the baseline that later snapshots are compared with."""
-    return {k: snap[k] for k in BASE_KEYS}
+    return {k: snap.get(k) for k in BASE_KEYS}
+
+def settled(old_base, snap):
+    """The baseline with the merge status moved on, when an MR that was ready to merge no longer is,
+    so it can fire again once it is; None when nothing needs moving. A re-check does not count."""
+    status = snap.get("merge_status")
+    if old_base.get("merge_status") != "mergeable" or status == "mergeable" or status in RECHECKING:
+        return None
+    return dict(old_base, merge_status=status)
 
 def snapshot(ref, user, keep=()):
     """The MR as a watch sees it. Notes and approvals by the token owner never count, nor notes by
@@ -126,9 +139,12 @@ def snapshot(ref, user, keep=()):
         "pipeline_id": pipeline.get("id"),
         "approvers": sorted(a["user"]["username"] for a in approvals.get("approved_by", []) if a["user"]["username"] != user),
         "max_note": max([n["id"] for n in notes] or [0]),
+        "merge_status": mr.get("detailed_merge_status"),
         "others": [(n["id"], n["author"]["username"]) for n in others],
         "title": mr.get("title", ""),
     }
+
+READY = "ready to merge"
 
 def events(entry, snap):
     """What changed since the baseline stored on the snooze entry, as short phrases."""
@@ -149,6 +165,9 @@ def events(entry, snap):
         ev.append("pipeline failed")
     if snap["conflicts"] and not base.get("conflicts"):
         ev.append("has conflicts")
+    # Approved as required, threads resolved, pipeline passed. Drafts report draft_status instead.
+    if snap.get("merge_status") == "mergeable" and base.get("merge_status") != "mergeable" and not closed:
+        ev.append(READY)
     if closed:
         ev.append(snap["state"])
     return ev

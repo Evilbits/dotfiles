@@ -83,6 +83,23 @@ class Events(unittest.TestCase):
         self.assertEqual(gitlab.events(entry, self.snap(others=[(101, "jane")], approvers=["bob"])), [])
         self.assertEqual(gitlab.events(entry, self.snap(state="merged")), ["merged"])
 
+    def test_ready_to_merge_fires_on_the_change_to_mergeable(self):
+        base = dict(self.base, merge_status="not_approved")
+        self.assertEqual(gitlab.events({"mr_base": base}, self.snap(merge_status="ci_still_running")), [])
+        self.assertEqual(gitlab.events({"mr_base": base}, self.snap(merge_status="mergeable")), ["ready to merge"])
+        self.assertEqual(gitlab.events({"mr_base": dict(base, merge_status="mergeable")}, self.snap(merge_status="mergeable")), [])
+
+    def test_merge_mode_does_not_report_ready_to_merge(self):
+        entry = {"mr_base": dict(self.base, merge_status="not_approved"), "mr_mode": "merge"}
+        self.assertEqual(gitlab.events(entry, self.snap(merge_status="mergeable")), [])
+
+    def test_the_baseline_follows_a_drop_from_mergeable_but_not_a_recheck(self):
+        base = dict(self.base, merge_status="mergeable")
+        self.assertEqual(gitlab.settled(base, self.snap(merge_status="ci_still_running")), dict(base, merge_status="ci_still_running"))
+        self.assertIsNone(gitlab.settled(base, self.snap(merge_status="checking")))
+        self.assertIsNone(gitlab.settled(base, self.snap(merge_status="mergeable")))
+        self.assertIsNone(gitlab.settled(dict(base, merge_status="not_approved"), self.snap(merge_status="ci_still_running")))
+
 if __name__ == "__main__":
     unittest.main()
 

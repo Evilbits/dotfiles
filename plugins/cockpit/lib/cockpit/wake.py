@@ -62,7 +62,11 @@ def wake(entry_script):
             continue
         if entry.get("mr"):
             try:
-                events = gitlab.events(entry, gitlab.snapshot(entry["mr"], user))
+                snap = gitlab.snapshot(entry["mr"], user)
+                events = gitlab.events(entry, snap)
+                moved = None if events else gitlab.settled(entry["mr_base"], snap)
+                if moved:
+                    snooze.update(sid, mr_base=moved)
             except Exception as e:
                 log("mr check failed for !%s: %s" % (entry["mr"]["iid"], e))
         timed_out = entry.get("until") is not None and entry["until"] <= now
@@ -106,7 +110,8 @@ def check_watches(entry_script, states, live, user):
     """Every watched MR: take a baseline on the first look, and when something happened since,
     notify once and, with auto_continue, give the session a prompt about it as soon as it is free.
     The baseline moves only once the events are delivered, so a busy session gets them later and
-    nothing is delivered twice. A merged or closed MR ends its watch once that is delivered."""
+    nothing is delivered twice. A merged or closed MR ends its watch once that is delivered. Ready
+    to merge on its own only notifies: merging is the user's call."""
     live = dict(live)
     for sid, ws in watch.load().items():
         st = find(states, sid)
@@ -127,6 +132,9 @@ def check_watches(entry_script, states, live, user):
                 continue
             events = gitlab.events({"mr_base": w["mr_base"]}, snap)
             if not events:
+                moved = gitlab.settled(w["mr_base"], snap)
+                if moved:
+                    watch.rearm(sid, k, w["mr_base"], moved, False)
                 continue
             ended = snap["state"] in ("merged", "closed")
             summary = "; ".join(events)
@@ -134,7 +142,7 @@ def check_watches(entry_script, states, live, user):
                 watch.update(sid, k, notified=summary)
                 log("watch: !%d %s for %s" % (mr["iid"], summary, _label(st, sid)))
                 notify("MR activity", "%s — !%d %s" % (_label(st, sid), mr["iid"], summary), sid, entry_script)
-            if not cfg()["auto_continue"]:
+            if not cfg()["auto_continue"] or events == [gitlab.READY]:
                 watch.rearm(sid, k, w["mr_base"], gitlab.base(snap), ended)
                 continue
             why = _blocked(st, live.get(sid))
