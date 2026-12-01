@@ -57,6 +57,15 @@
             "command": "PATH=\"$HOME/.local/share/fnm/aliases/default/bin:/opt/homebrew/bin:/usr/local/bin${PATH:+:$PATH}\" node '/Users/rasmusreiler/.claude/hooks/bash-guard.mjs'"
           }
         ]
+      },
+      {
+        "matcher": "mcp__(gitLab|claude_ai_Gitlab)__save_(note|merge_request|merge_request_review)|mcp__(atlassian|claude_ai_Atlassian\\w*)__(createJiraIssue|editJiraIssue|addCommentToJiraIssue|addOrEditJiraIssueComment)|mcp__claude_ai_Slack__slack_(send_message|schedule_message|send_message_draft)",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "PATH=\"$HOME/.local/share/fnm/aliases/default/bin:/opt/homebrew/bin:/usr/local/bin${PATH:+:$PATH}\" node '/Users/rasmusreiler/.claude/hooks/post-guard.mjs'"
+          }
+        ]
       }
     ],
     "PostToolUse": [

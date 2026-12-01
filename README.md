@@ -67,7 +67,8 @@ The doxy.me workflow skills (`/doxy-apps:feature`, `/doxy-apps:vibe-app`, `/doxy
 
 ### Hooks
 
-- A guard on Bash denies bypassing git hooks, `npx nx` and `git add .`, and asks before anything that rewrites history or deletes.
+- A guard on Bash denies bypassing git hooks, `npx nx`, `git add .`, `git commit -a`, AI attribution in commit messages, `glab mr update --ready` and a "Draft:" title next to `--draft`. It asks before anything that rewrites history or deletes.
+- A guard on posted text (glab MR descriptions and notes, the GitLab, Jira and Slack MCP tools) denies bare Jira keys, bare `!NNN` MR references, `*.ts.net` URLs and AI attribution. Both guards share `hooks/guard-lib.mjs`; `node --test home/.claude/hooks/tests/guards.test.mjs` runs their tests.
 - Edited files are formatted with the nearest `oxfmt`.
 - A banner at session start lists the doxy skills.
 - The session renamer titles each new session after its first exchange.
