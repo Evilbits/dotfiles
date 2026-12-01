@@ -15,16 +15,33 @@ MCP_SAVE_RE = re.compile(r"^mcp__.+__save_merge_request$")
 def key(ref):
     return "%s!%d" % (ref["path"], ref["iid"])
 
-def load():
+def _by_session(raw):
+    """The watches under each id's newest session id. A conversation that continued under a new id
+    may hold watches under both; they merge, and the newer id's entry wins for the same MR."""
     data = {}
-    for sid, ws in load_json(WATCHES).items():
-        if isinstance(ws, dict) and ws:
-            data.setdefault(canonical(sid), ws)
+    for sid, ws in raw.items():
+        if not isinstance(ws, dict) or not ws:
+            continue
+        sid_now = canonical(sid)
+        merged = data.setdefault(sid_now, {})
+        for k, w in ws.items():
+            if sid == sid_now:
+                merged[k] = w
+            else:
+                merged.setdefault(k, w)
     return data
+
+def load():
+    return _by_session(load_json(WATCHES))
 
 @contextlib.contextmanager
 def _editing():
+    """The watches as they are on disk, under the store's lock and keyed by the newest session id,
+    so a write meets the entry load() returned; written back on exit."""
     with updating_json(WATCHES, indent=1) as raw:
+        data = _by_session(raw)
+        raw.clear()
+        raw.update(data)
         yield raw
         for sid in [s for s, ws in raw.items() if not ws]:
             del raw[sid]
@@ -43,7 +60,7 @@ def remove(session_id, k=None):
 def update(session_id, k, **fields):
     """Merge fields into a watch as it is on disk now; a no-op if it was removed meanwhile."""
     with _editing() as data:
-        w = data.get(session_id, {}).get(k)
+        w = data.get(canonical(session_id), {}).get(k)
         if w is not None:
             w.update(fields)
 
@@ -51,6 +68,7 @@ def rearm(session_id, k, old_base, new_base, ended):
     """Move a watch to a new baseline, or end it, only if its baseline is still old_base. Whoever
     wins this takes the events between the two; a second wake that read the same file gets False
     and stays quiet, so one set of events is never delivered twice."""
+    session_id = canonical(session_id)
     with _editing() as data:
         w = data.get(session_id, {}).get(k)
         if w is None or w.get("mr_base") != old_base:
@@ -66,7 +84,7 @@ def rearm(session_id, k, old_base, new_base, ended):
 def restore(session_id, k, entry):
     """Put a watch back as it was before a rearm whose delivery then failed."""
     with _editing() as data:
-        data.setdefault(session_id, {})[k] = entry
+        data.setdefault(canonical(session_id), {})[k] = entry
 
 def text(watches):
     """'👁 !187 !190' for a session's watches, '' for none."""

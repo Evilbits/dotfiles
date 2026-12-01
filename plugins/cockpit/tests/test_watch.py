@@ -112,6 +112,22 @@ class Store(unittest.TestCase):
         self.assertTrue(watch.rearm(SID, k, {"max_note": 5}, {"max_note": 6}, ended=True))
         self.assertNotIn(SID, watch.load())
 
+    def test_a_watch_follows_its_session_to_a_new_id(self):
+        # The MR was created while the conversation had id "old"; a compaction then continued it
+        # as SID, so the minute job reads the watch under SID and writes back under SID.
+        ref, other = gitlab.mr_ref(URL), gitlab.mr_ref(URL.replace("187", "190"))
+        watch.add("old", ref)
+        k = watch.key(ref)
+        with mock.patch.object(watch, "canonical", side_effect=lambda s: SID if s == "old" else s):
+            watch.add(SID, other)
+            self.assertEqual(set(watch.load()[SID]), {k, watch.key(other)})
+            watch.update(SID, k, mr_base={"max_note": 1})
+            self.assertEqual(watch.load()[SID][k]["mr_base"], {"max_note": 1})
+            self.assertTrue(watch.rearm(SID, k, {"max_note": 1}, {"max_note": 2}, ended=False))
+            self.assertEqual(watch.load()[SID][k]["mr_base"], {"max_note": 2})
+            watch.remove(SID, k)
+            self.assertEqual(set(watch.load()[SID]), {watch.key(other)})
+
 class Prompt(unittest.TestCase):
     MR = {"iid": 187, "url": URL}
 
