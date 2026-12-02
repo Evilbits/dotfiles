@@ -42,8 +42,11 @@ DEFAULTS = {
     # Host for ticket links in the status line; empty means the host of the first Jira link a
     # session was given, and no link when it never saw one.
     "jira_host": "",
-    # Comment authors ignored by MR review watches (regex on the username).
-    "bot_pattern": r"bot",
+    # Comment authors treated as bots by MR snoozes and watches (regex on the username): their notes
+    # count only in a resolvable thread (a review finding) or as a review verdict.
+    "bot_pattern": r"bot|^doxyme-auditor-agent$",
+    # A bot note whose body matches this is a review verdict and counts, e.g. Blitzen's "**Review: approved**".
+    "bot_verdict_pattern": r"^\s*\*\*Review:",
     # Where MR review activity is polled; only gitlab.com-style APIs are supported.
     "gitlab_host": "gitlab.com",
     # Environment variables tried, in order, before the keychain, for the GitLab token.
@@ -58,8 +61,8 @@ DEFAULTS = {
     # Watch every MR a session creates (glab mr create, the GitLab MCP's save_merge_request) and
     # notify when someone else comments, approves, the pipeline fails, it conflicts, merges or closes.
     "watch_created_mrs": True,
-    # Review bots whose comments count as activity on a watched MR although bot_pattern matches them.
-    "watch_bots": ["doxyme-auditor-agent"],
+    # Bots whose every note counts as activity on a watched MR, status notes included.
+    "watch_bots": [],
     # On watched-MR activity, type a prompt into the session so it carries on by itself: into its
     # tmux pane once it is idle and untouched for auto_continue_idle seconds, or by reopening it.
     "auto_continue": False,

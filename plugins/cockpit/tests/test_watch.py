@@ -189,8 +189,11 @@ class Hook(unittest.TestCase):
         self.assertEqual(self.run_hook({"session_id": SID, "tool_name": "Bash", "tool_input": {"command": "ls"}, "tool_response": {"stdout": ""}}), "")
         self.assertEqual(self.run_hook({}), "")
 
-def note(nid, user):
-    return {"id": nid, "system": False, "author": {"username": user}}
+def note(nid, user, body="", resolvable=False, type=None):
+    return {"id": nid, "system": False, "author": {"username": user}, "body": body, "resolvable": resolvable, "type": type}
+
+BUGBOT = "project_47790772_bot_78ad0b93bedc73bbf8311d7f334437c3"
+BLITZEN = "doxyme-auditor-agent"
 
 class Snapshot(unittest.TestCase):
     """Only other people's activity, plus allowed review bots, wakes a watch."""
@@ -208,6 +211,37 @@ class Snapshot(unittest.TestCase):
     def test_own_notes_and_other_bots_are_ignored_but_an_allowed_bot_counts(self):
         s = self.snap([note(3, "me"), note(4, "project_1_bot_x"), note(5, "doxyme-auditor-agent-bot")], keep=["doxyme-auditor-agent-bot"])
         self.assertEqual([u for _, u in s["others"]], ["doxyme-auditor-agent-bot"])
+
+    def test_a_bot_finding_in_a_resolvable_thread_counts(self):
+        """Cursor Bugbot's finding on doxyme-core !23361 (2026-12-02) was dropped as a bot comment."""
+        s = self.snap([note(7, BUGBOT, "### Import walk breaks on macOS tmpdir", resolvable=True, type="DiffNote"),
+                       note(6, BUGBOT, "<!-- BUGBOT_REVIEW -->\nCursor Bugbot has reviewed your changes")])
+        self.assertEqual(s["others"], [(7, BUGBOT)])
+
+    def test_a_bot_reply_in_a_resolvable_thread_counts(self):
+        s = self.snap([note(8, BLITZEN, "Resolved in d6af74d: the README now says so.", resolvable=True, type="DiffNote")])
+        self.assertEqual(s["others"], [(8, BLITZEN)])
+
+    def test_a_bot_review_verdict_counts(self):
+        s = self.snap([note(9, BLITZEN, "**Review: changes needed** (head 40b946a)\n\nThis change cannot merge yet.")])
+        self.assertEqual(s["others"], [(9, BLITZEN)])
+
+    def test_blitzens_status_notes_do_not_count(self):
+        s = self.snap([note(10, BLITZEN, "\U0001f916 Reviewing d6af74d."),
+                       note(11, BLITZEN, "\U0001f916 Talked about in #blitz: https://doxyme.slack.com/archives/x")])
+        self.assertEqual(s["others"], [])
+        self.assertEqual(s["max_note"], 11)
+
+    def test_a_bot_named_in_watch_bots_counts_for_every_note(self):
+        s = self.snap([note(10, BLITZEN, "\U0001f916 Reviewing d6af74d.")], keep=[BLITZEN])
+        self.assertEqual(s["others"], [(10, BLITZEN)])
+
+    def test_people_count_whatever_they_write(self):
+        s = self.snap([note(12, "jane.doe", "lgtm")])
+        self.assertEqual(s["others"], [(12, "jane.doe")])
+
+    def test_the_defaults_name_no_bot_to_keep(self):
+        self.assertEqual(config.DEFAULTS["watch_bots"], [])
 
     def test_own_approval_is_not_activity(self):
         self.assertEqual(self.snap([], approvers=["me", "jane"])["approvers"], ["jane"])
@@ -520,6 +554,61 @@ class WholeWake(unittest.TestCase):
         titles = [e["title"] for e in self.events.load()]
         self.assertEqual(titles, ["Claude session due", "MR activity"])
         self.assertTrue(snooze.load()[SID].get("due"))
+
+class WholeWakeWithGitLab(unittest.TestCase):
+    """wake.wake() end to end with only GitLab's HTTP answers stubbed, so the real snapshot decides
+    which bot notes wake the session: a Bugbot finding does, a Blitzen "Reviewing" note does not."""
+
+    def setUp(self):
+        from cockpit import events, mrs, snooze, tmux as tmux_mod
+        self.dir = tempfile.mkdtemp()
+        self.notes = [note(10, "jane.doe", "first look")]
+        self.patches = [
+            mock.patch.object(watch, "WATCHES", os.path.join(self.dir, "watches.json")),
+            mock.patch.object(snooze, "SNOOZE", os.path.join(self.dir, "snooze.json")),
+            mock.patch.object(events, "EVENTS", os.path.join(self.dir, "events.jsonl")),
+            mock.patch.object(events, "bar_running", return_value=True),
+            mock.patch.object(config, "_cfg", dict(config.DEFAULTS, auto_continue=True)),
+            mock.patch.object(mrs, "refresh_wanted"),
+            mock.patch.object(tmux_mod, "mark_windows"),
+            mock.patch.object(wake, "index_sessions", return_value=([STATE], {SID: 0})),
+            mock.patch.object(wake, "live_sessions", return_value={}),
+            mock.patch.object(wake, "primary_ticket", return_value="PROD-1"),
+            mock.patch.object(wake, "tmux"),
+            mock.patch.object(wake, "log"),
+            mock.patch.object(wake, "available", return_value=False),
+            mock.patch.object(wake, "open_session", return_value="resumed in s:@9.%9"),
+            mock.patch.object(gitlab, "me", return_value="me"),
+            mock.patch.object(gitlab, "get", side_effect=self.fake_get),
+        ]
+        for p in self.patches:
+            p.start()
+            self.addCleanup(p.stop)
+        self.events = events
+        watch.add(SID, gitlab.mr_ref(URL))
+        wake.wake("/nowhere/cockpit")
+
+    def fake_get(self, host, path):
+        if "/notes?" in path:
+            return sorted(self.notes, key=lambda n: -n["id"])
+        if path.endswith("/approvals"):
+            return {"approved_by": []}
+        return {"state": "opened", "head_pipeline": {"id": 1, "status": "running"}, "title": "t", "detailed_merge_status": "not_approved"}
+
+    def activity(self):
+        return [e["body"] for e in self.events.load() if e["title"] == "MR activity"]
+
+    def test_blitzen_reviewing_note_does_not_wake(self):
+        self.notes.append(note(11, BLITZEN, "\U0001f916 Reviewing d6af74d."))
+        wake.wake("/nowhere/cockpit")
+        self.assertEqual(self.activity(), [])
+
+    def test_bugbot_diff_note_wakes(self):
+        self.notes.append(note(11, BLITZEN, "\U0001f916 Reviewing d6af74d."))
+        self.notes.append(note(12, BUGBOT, "### Import walk breaks on macOS tmpdir", resolvable=True, type="DiffNote"))
+        wake.wake("/nowhere/cockpit")
+        self.assertEqual(len(self.activity()), 1)
+        self.assertIn("1 new comment (%s)" % BUGBOT, self.activity()[0])
 
 class Shown(unittest.TestCase):
     def test_status_line_and_picker_show_the_eye(self):

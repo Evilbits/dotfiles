@@ -119,18 +119,29 @@ def settled(old_base, snap):
         return None
     return dict(old_base, merge_status=status)
 
+def counts(note, user, keep=()):
+    """Whether a note is activity. The token owner's never is. A person's always is. A bot's (an
+    author matching bot_pattern) is when it opens or answers a resolvable thread, such as a review
+    finding on the diff, or is a review verdict (bot_verdict_pattern on its body); its status notes,
+    such as "Reviewing <sha>", are not. Every note of a bot named in keep counts."""
+    name = note["author"]["username"]
+    if note.get("system") or name == user:
+        return False
+    bot = cfg()["bot_pattern"] and re.search(cfg()["bot_pattern"], name, re.I)
+    if not bot or name in keep or note.get("resolvable"):
+        return True
+    verdict = cfg()["bot_verdict_pattern"]
+    return bool(verdict and re.search(verdict, note.get("body") or ""))
+
 def snapshot(ref, user, keep=()):
-    """The MR as a watch sees it. Notes and approvals by the token owner never count, nor notes by
-    authors matching bot_pattern, except the review bots named in keep."""
+    """The MR as a watch sees it: only notes that counts() takes as activity are among the others,
+    and the token owner's approvals never count."""
     base_path = "projects/%s/merge_requests/%d" % (ref["project"], ref["iid"])
     mr = get(ref["host"], base_path)
     notes = get(ref["host"], base_path + "/notes?sort=desc&order_by=updated_at&per_page=50")
     approvals = get(ref["host"], base_path + "/approvals")
-    bot = re.compile(cfg()["bot_pattern"], re.I) if cfg()["bot_pattern"] else None
     keep = set(keep)
-    def counts(name):
-        return name != user and (name in keep or not (bot and bot.search(name)))
-    others = [n for n in notes if not n.get("system") and counts(n["author"]["username"])]
+    others = [n for n in notes if counts(n, user, keep)]
     pipeline = mr.get("head_pipeline") or {}
     return {
         "state": mr.get("state"),
