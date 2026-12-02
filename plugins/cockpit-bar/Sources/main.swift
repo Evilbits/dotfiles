@@ -292,7 +292,11 @@ final class StatusController: NSObject, NSMenuDelegate {
             self.rows = list.map(Row.init(json:))
             self.dueCount = (obj["due"] as? NSNumber)?.intValue ?? 0
             self.applyTitle()
-            self.notifyNewlyDue()
+            if let events = obj["events"] as? [[String: Any]] {
+                self.notifyEvents(events)
+            } else {
+                self.notifyNewlyDue()
+            }
         }
     }
 
@@ -991,12 +995,36 @@ final class StatusController: NSObject, NSMenuDelegate {
 
 // MARK: notifications
 
-// cockpit's wake job marks a snoozed session due once a minute, but its terminal-notifier and osascript
-// notifications are silently dropped on recent macOS, where neither is registered as a notification sender.
-// This app is a real bundle, so macOS registers it: it asks for permission once and posts one notification
-// per session that becomes due; clicking it opens the session the way its menu row does.
+// cockpit's terminal-notifier and osascript notifications are silently dropped on recent macOS, where neither
+// is registered as a notification sender, and under a Focus that allows only this app. This app is a real
+// bundle, so macOS registers it: it asks for permission once and posts what cockpit's wake job writes to its
+// events file (MR activity, snoozes that turn due), each event once; clicking one opens its session the way
+// its menu row does. A cockpit too old to write events gets the due snoozes posted from the rows instead.
 extension StatusController: UNUserNotificationCenterDelegate {
     static let notifiedKey = "notifiedDue"
+    static let postedEventsKey = "postedEvents"
+
+    // Every event id not posted yet. The provider lists the last hour's events, and the remembered ids are
+    // trimmed to those, so the list stays short; on the first run the ones already there count as posted, so
+    // a fresh install does not replay the last hour.
+    func notifyEvents(_ events: [[String: Any]]) {
+        let defaults = UserDefaults.standard
+        let ids = events.compactMap { $0["id"] as? String }
+        guard let remembered = defaults.stringArray(forKey: Self.postedEventsKey) else {
+            defaults.set(ids, forKey: Self.postedEventsKey)
+            return
+        }
+        var posted = Set(remembered)
+        for e in events {
+            guard let id = e["id"] as? String, !posted.contains(id) else { continue }
+            let title = e["title"] as? String ?? "Cockpit"
+            let body = e["body"] as? String ?? ""
+            post(id: id, title: title, body: body, sessionId: e["session"] as? String ?? "")
+            NSLog("CockpitBar: posted event %@: %@ — %@", id, title, body)
+            posted.insert(id)
+        }
+        defaults.set(Array(posted.intersection(ids)), forKey: Self.postedEventsKey)
+    }
 
     func setUpNotifications() {
         let center = UNUserNotificationCenter.current()

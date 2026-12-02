@@ -19,6 +19,10 @@ import sys
 
 HOME = os.path.expanduser("~")
 STATE_D = os.path.join(HOME, ".local", "state", "cockpit", "bar", "state.d")
+# cockpit's notifications for this app to post, one JSON line each with an id; the wake writes them while
+# the app runs, and creates the file on every run, so its existence says cockpit sends due snoozes here too.
+EVENTS = os.path.join(HOME, ".local", "state", "cockpit", "events.jsonl")
+EVENT_MAX_AGE = 3600  # an event the app was not running to post is dropped after this long
 RECENT = 8  # closed, unsnoozed sessions shown at the bottom
 
 def cockpit_bin():
@@ -109,7 +113,32 @@ def collect():
             "started": ui._when(s["first_ts"]) if s.get("first_ts") else "", "last": ui._when(s["last_ts"]) if s.get("last_ts") else "",
             "mrs": found, "state_ids": state_ids.get(s["id"], []),
         })
-    return {"rows": out, "due": sum(1 for r in out if r["due"])}
+    result = {"rows": out, "due": sum(1 for r in out if r["due"])}
+    found = recent_events()
+    if found is not None:
+        result["events"] = found
+    return result
+
+def recent_events():
+    """cockpit's notifications from the last hour, oldest first; None when this cockpit writes none,
+    and the app then posts due snoozes from the rows itself."""
+    import time
+    if not os.path.exists(EVENTS):
+        return None
+    out, since = [], time.time() - EVENT_MAX_AGE
+    try:
+        with open(EVENTS) as f:
+            for line in f:
+                try:
+                    e = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(e, dict) and e.get("id") and e.get("ts", 0) >= since:
+                    out.append({"id": str(e["id"]), "title": str(e.get("title") or "Cockpit"),
+                                "body": str(e.get("body") or ""), "session": str(e.get("session") or "")})
+    except OSError:
+        return []
+    return out
 
 def describe(s, ticket, renamed):
     """(verb, subject): cockpit's own, so the menu bar and the picker always name a session the
