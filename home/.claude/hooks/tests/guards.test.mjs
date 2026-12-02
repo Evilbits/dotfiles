@@ -118,10 +118,6 @@ test('glab: one draft marker is allowed', () => {
   allowed(bash('glab mr update 12 --title "Draft: x"'));
 });
 
-test('glab: marking an MR ready is denied', () => {
-  denied(bash('glab mr update 12 --ready'), /call alone/);
-});
-
 test('glab: bare references in descriptions and notes are denied', () => {
   denied(bash('glab mr create --draft -t "feat: PROD-1 - x" -d "Fixes PROD-1234."'), /bare Jira key.*PROD-1234/);
   denied(bash('glab mr note 12 -m "Blocked by !19570"'), /bare MR reference.*!19570/);

@@ -490,8 +490,6 @@ function glabProblems(seg, cwd) {
         deny.push(
           'Make the MR a draft one way: keep `--draft` and drop the "Draft:" prefix from the title.',
         );
-      if (sub === 'update' && hasFlag(args, '--ready', '-r'))
-        deny.push('Marking an MR ready is Rasmus\'s call alone. Tell him the flag is his to flip.');
       for (const t of titles) problems.push(...postTitleProblems(t));
       for (const d of optValues(args, ['--description'], ['d']))
         if (d !== '-') problems.push(...postBodyProblems(d));
