@@ -6,7 +6,8 @@ import subprocess
 import sys
 import time
 
-from . import events, gitlab, snooze, watch
+from . import events as bar_events
+from . import gitlab, snooze, watch
 from .config import LAUNCHD_LABEL, PLIST, WAKE_LOG, cfg
 from .index import find, index_sessions, primary_ticket, title_of
 from .registry import live_sessions
@@ -23,8 +24,8 @@ def log(msg):
 def notify(title, body, session_id, entry_script):
     """Tell the user, through Cockpit Bar when it runs (a click there opens the session), else through
     terminal-notifier or osascript; and on the tmux status line either way."""
-    if events.bar_running():
-        log("cockpit bar event %s" % events.post(title, body, session_id))
+    if bar_events.bar_running():
+        log("cockpit bar event %s" % bar_events.post(title, body, session_id))
         tmux("display-message", "-d", "8000", "%s: %s" % (title, body))
         return
     tn = shutil.which("terminal-notifier") or "/opt/homebrew/bin/terminal-notifier"
@@ -42,7 +43,7 @@ def wake(entry_script):
     from . import mrs
     from .tmux import mark_windows
     mrs.refresh_wanted(log)
-    events.ensure()
+    bar_events.ensure()
     data = snooze.load()
     states, _ = index_sessions()
     live = live_sessions()

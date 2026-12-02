@@ -120,6 +120,18 @@ class TicketSource(unittest.TestCase):
         st = self.absorb(user("hello"), said("PROD-15440 PROD-15440 PROD-15440"))
         self.assertEqual(index.primary_ticket(st), "")
 
+    def test_a_key_asked_about_stays_searchable_and_one_claude_named_does_not(self):
+        # "I wanted to search for PROD-12666 ... it shows up for multiple sessions even though I haven't
+        # started work on it at all." (2026-10-30)
+        from cockpit import snooze, ui
+        st = self.absorb(user("Read the spec and plan it."), user("is PROD-12103 lintable?"), said("see PROD-9608"))
+        with mock.patch.object(snooze, "load", return_value={}), mock.patch.object(ui, "user_names", return_value={}), \
+             mock.patch.object(ui.watch, "load", return_value={}):
+            row = ui.rows([st], {"s1": 0}, {})[0]
+        self.assertEqual(index.primary_ticket(st), "")
+        self.assertIn("PROD-12103", row)
+        self.assertNotIn("PROD-9608", row)
+
     def test_a_pin_still_wins_over_everything(self):
         self.fetched(18222, "fix: PROD-12298 - Show the MR")
         st = self.absorb(user("go", branch="PROD-11000-x"), created(18222))

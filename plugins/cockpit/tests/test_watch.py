@@ -474,6 +474,53 @@ class Wake(unittest.TestCase):
         self.tick()
         self.assertNotIn(SID, watch.load())
 
+class WholeWake(unittest.TestCase):
+    """wake.wake() from start to end with only the outside world stubbed: a crash anywhere in it stops
+    every snooze and watch (an `events` local once shadowed the events module, 2026-12-02)."""
+
+    def setUp(self):
+        from cockpit import events, mrs, snooze, tmux as tmux_mod
+        self.dir = tempfile.mkdtemp()
+        self.notes = []
+        self.snap = {"state": "opened", "conflicts": False, "pipeline": "running", "pipeline_id": 1, "approvers": [], "max_note": 10, "others": [], "title": "t"}
+        self.patches = [
+            mock.patch.object(watch, "WATCHES", os.path.join(self.dir, "watches.json")),
+            mock.patch.object(snooze, "SNOOZE", os.path.join(self.dir, "snooze.json")),
+            mock.patch.object(events, "EVENTS", os.path.join(self.dir, "events.jsonl")),
+            mock.patch.object(events, "bar_running", return_value=True),
+            mock.patch.object(config, "_cfg", dict(config.DEFAULTS, auto_continue=True)),
+            mock.patch.object(mrs, "refresh_wanted"),
+            mock.patch.object(tmux_mod, "mark_windows"),
+            mock.patch.object(wake, "index_sessions", return_value=([STATE], {SID: 0})),
+            mock.patch.object(wake, "live_sessions", return_value={}),
+            mock.patch.object(wake, "primary_ticket", return_value="PROD-1"),
+            mock.patch.object(wake, "tmux"),
+            mock.patch.object(wake, "log"),
+            mock.patch.object(wake, "available", return_value=False),
+            mock.patch.object(wake, "open_session", return_value="resumed in s:@9.%9"),
+            mock.patch.object(gitlab, "me", return_value="me"),
+            mock.patch.object(gitlab, "snapshot", side_effect=lambda ref, user, keep=(): dict(self.snap)),
+        ]
+        for p in self.patches:
+            p.start()
+            self.addCleanup(p.stop)
+        self.events = events
+
+    def test_nothing_to_do(self):
+        wake.wake("/nowhere/cockpit")
+        self.assertEqual(self.events.load(), [])
+
+    def test_a_due_snooze_and_watch_activity_reach_cockpit_bar(self):
+        from cockpit import snooze
+        snooze.put(SID, {"until": time.time() - 5})
+        watch.add(SID, gitlab.mr_ref(URL))
+        wake.wake("/nowhere/cockpit")
+        self.snap = dict(self.snap, max_note=11, others=[(11, "jane.doe")])
+        wake.wake("/nowhere/cockpit")
+        titles = [e["title"] for e in self.events.load()]
+        self.assertEqual(titles, ["Claude session due", "MR activity"])
+        self.assertTrue(snooze.load()[SID].get("due"))
+
 class Shown(unittest.TestCase):
     def test_status_line_and_picker_show_the_eye(self):
         w = {SID: {"g!187": {"mr": {"iid": 187, "url": URL}}}}

@@ -53,19 +53,19 @@ class Notify(unittest.TestCase):
     def setUp(self):
         self.runs, self.posted = [], []
         for p in (mock.patch.object(wake.subprocess, "run", side_effect=lambda args, **kw: self.runs.append(args) or mock.Mock(returncode=0, stderr="")),
-                  mock.patch.object(wake.events, "post", side_effect=lambda *a: self.posted.append(a) or "id1"),
+                  mock.patch.object(wake.bar_events, "post", side_effect=lambda *a: self.posted.append(a) or "id1"),
                   mock.patch.object(wake, "tmux"), mock.patch.object(wake, "log")):
             p.start()
             self.addCleanup(p.stop)
 
     def test_with_cockpit_bar_running_the_event_goes_to_it_and_nothing_else_pops_up(self):
-        with mock.patch.object(wake.events, "bar_running", return_value=True):
+        with mock.patch.object(wake.bar_events, "bar_running", return_value=True):
             wake.notify("MR activity", "!1 approved", "sid-1", "/x/cockpit")
         self.assertEqual(self.posted, [("MR activity", "!1 approved", "sid-1")])
         self.assertEqual(self.runs, [])
 
     def test_without_cockpit_bar_terminal_notifier_or_osascript_is_the_fallback(self):
-        with mock.patch.object(wake.events, "bar_running", return_value=False):
+        with mock.patch.object(wake.bar_events, "bar_running", return_value=False):
             wake.notify("MR activity", "!1 approved", "sid-1", "/x/cockpit")
         self.assertEqual(self.posted, [])
         self.assertEqual(len(self.runs), 1)

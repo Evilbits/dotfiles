@@ -313,8 +313,8 @@ def primary_ticket(state):
     mentioned: a /ticket pin, else the ticket of the MRs it created, else its branch's, else the
     ticket of an MR it was given to work on (in the request it opened with or a skill's or slash
     command's arguments, as a review is), else a key it worked on (those same places, its own
-    commits and branches), else one in its title. A key only asked about along the way, or only named in
-    Claude's replies, files nothing; it stays searchable in the picker."""
+    commits and branches), else one in its title. A key only asked about along the way files nothing
+    but stays searchable in the picker; one only named in Claude's replies files nothing either."""
     pinned = pinned_tickets().get(state["id"])
     if pinned is not None:
         return pinned
