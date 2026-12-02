@@ -6,7 +6,7 @@ import subprocess
 import sys
 import time
 
-from . import gitlab, snooze, watch
+from . import events, gitlab, snooze, watch
 from .config import LAUNCHD_LABEL, PLIST, WAKE_LOG, cfg
 from .index import find, index_sessions, primary_ticket, title_of
 from .registry import live_sessions
@@ -21,6 +21,12 @@ def log(msg):
         pass
 
 def notify(title, body, session_id, entry_script):
+    """Tell the user, through Cockpit Bar when it runs (a click there opens the session), else through
+    terminal-notifier or osascript; and on the tmux status line either way."""
+    if events.bar_running():
+        log("cockpit bar event %s" % events.post(title, body, session_id))
+        tmux("display-message", "-d", "8000", "%s: %s" % (title, body))
+        return
     tn = shutil.which("terminal-notifier") or "/opt/homebrew/bin/terminal-notifier"
     if os.path.exists(tn):
         args = [tn, "-title", title, "-message", body, "-sound", "default", "-group", "cockpit",
@@ -36,6 +42,7 @@ def wake(entry_script):
     from . import mrs
     from .tmux import mark_windows
     mrs.refresh_wanted(log)
+    events.ensure()
     data = snooze.load()
     states, _ = index_sessions()
     live = live_sessions()
@@ -86,14 +93,18 @@ def _label(st, sid):
     return ((primary_ticket(st) + " · ") if st and primary_ticket(st) else "") + (title_of(st) if st else sid[:8])
 
 def _blocked(st, live):
-    """Why a prompt cannot be given to the session now, or None when it can."""
+    """Why a prompt cannot be given to the session now, or None when it can. A session mid-turn
+    in tmux gets it too, as long as nobody is using its pane: Claude Code queues what is typed during
+    a turn and answers it after, so waiting for an idle session could hold the prompt for good."""
     if not st:
         return "session not in the picker"
     if not live:
         return None
-    if live.get("status") == "busy":
-        return "mid-turn"
+    if live.get("prompted"):
+        return "prompted this minute"
     if not live.get("tmux") or not available():
+        if live.get("status") == "busy":
+            return "mid-turn"
         return "running in the background" if live.get("kind") == "bg" else "running outside tmux"
     return pane_ready(live["tmux"], cfg()["auto_continue_idle"])
 
@@ -157,8 +168,8 @@ def check_watches(entry_script, states, live, user):
             ok, how = _deliver(st, live.get(sid), text)
             if ok:
                 log("continued %s, %s: %s" % (sid[:8], how, text))
-                # Its other watches wait for the next minute, when the registry shows it at work.
-                live[sid] = dict(live.get(sid) or {}, status="busy")
+                # Its other watches wait for the next minute, so one prompt is not typed over another.
+                live[sid] = dict(live.get(sid) or {}, status="busy", prompted=True)
             else:
                 watch.restore(sid, k, w)
                 log("could not continue %s for !%d: %s" % (sid[:8], mr["iid"], how))

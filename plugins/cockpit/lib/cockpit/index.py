@@ -12,6 +12,8 @@ MR_RE = re.compile(r"merge_requests/(\d{3,6})")
 MR_URL_RE = re.compile(r"https://gitlab\.com/[A-Za-z0-9_.\-/]+?/-/merge_requests/\d+")
 COMMAND_RE = re.compile(r"<command-name>/?([a-z][a-z0-9-]*(?::[a-z][a-z0-9-]*)?)</command-name>")
 ARGS_RE = re.compile(r"<command-args>([\s\S]*?)</command-args>")
+# A git command that records work on the ticket its message or branch names.
+GIT_WORK_RE = re.compile(r"\bgit\b[^\n;&|]*?\s(?:commit|checkout\s+-[bB]|switch\s+-[cC]|worktree\s+add|branch|push)\b")
 JIRA_URL_RE = re.compile(r"https://([a-z0-9.-]+)/browse/[A-Z][A-Z0-9]{1,9}-\d{1,6}")
 # What a title carries besides the work itself: a conventional-commit type ("feat(scope): "), a
 # ticket key or NOJIRA with its separator, either of which the picker shows in its own column.
@@ -23,7 +25,7 @@ PASTE_RE = re.compile(r"<pasted_content\b[^>]*>[\s\S]*?</pasted_content\b[^>]*>"
 JUNK_TITLE_RE = re.compile(r"^(please |i need|alternatively|base directory|review this pasted|want you to|then i)", re.I)
 SKIP_DIRS = ("claude-rename-worker",)
 # Bumped when a session's state gains a field that only a full read of its transcript fills.
-SCHEMA = 7
+SCHEMA = 8
 PROMPT_KEEP = 8
 PROMPT_CHARS = 400
 
@@ -31,7 +33,7 @@ def new_state(session_id, project_dir):
     return {
         "id": session_id, "project_dir": project_dir, "cwd": "", "branch": "",
         "custom_title": "", "ai_title": "", "first_prompt": "", "prompts": [],
-        "tickets": {}, "tickets_assistant": {}, "mrs": [], "mr_urls": [], "mr_urls_pasted": [], "created_mrs": [], "skills": [], "skill_runs": [], "first_skill": "",
+        "tickets": {}, "tickets_assistant": {}, "tickets_worked": {}, "mrs_worked": [], "opened": False, "mrs": [], "mr_urls": [], "mr_urls_pasted": [], "created_mrs": [], "skills": [], "skill_runs": [], "first_skill": "",
         "first_ts": "", "last_ts": "", "turns": 0, "continued_in": "", "jira_host": "", "entrypoint": "", "_pending_cmd": None,
     }
 
@@ -97,9 +99,15 @@ def absorb_line(state, line):
         if not text or text.startswith("<"):
             return
         state["turns"] += 1
-        for t in tre.findall(PASTE_RE.sub(" ", text)):
-            if t not in deny:
-                state["tickets"][t] = state["tickets"].get(t, 0) + 1
+        typed = [t for t in tre.findall(PASTE_RE.sub(" ", text)) if t not in deny]
+        for t in typed:
+            state["tickets"][t] = state["tickets"].get(t, 0) + 1
+        # The request the session opened with, and what a slash command was pointed at, are work the
+        # session took on; a key asked about later in passing is not.
+        bare_command = bool(cmd) and not (args and args.group(1).strip())
+        if (not state.get("opened") and not bare_command) or (cmd and not bare_command):
+            _note_worked(state, typed, PASTE_RE.sub(" ", text))
+        state["opened"] = state.get("opened") or not bare_command
         for m in MR_RE.findall(text):
             if m not in state["mrs"]:
                 state["mrs"].append(m)
@@ -116,6 +124,8 @@ def absorb_line(state, line):
     if '"type":"assistant"' in line:
         if '"name":"Skill"' in line and '"isSidechain":true' not in line:
             _note_skill_calls(state, line)
+        if '"name":"Bash"' in line and "git" in line and '"isSidechain":true' not in line:
+            _note_git_work(state, line)
         for t in tre.findall(line):
             if t not in deny:
                 state["tickets_assistant"][t] = state["tickets_assistant"].get(t, 0) + 1
@@ -155,6 +165,34 @@ def _note_skill_calls(state, line):
             name = (c.get("input") or {}).get("skill")
             if isinstance(name, str) and name:
                 _note_skill(state, name)
+            skill_args = (c.get("input") or {}).get("args")
+            if isinstance(skill_args, str):
+                _note_worked(state, ticket_re().findall(skill_args), skill_args)
+
+def _note_worked(state, keys, text=""):
+    """Keys and MR links the session took on as work; an MR given to review or fix files the
+    session under that MR's ticket."""
+    deny = set(cfg()["ticket_deny"])
+    worked = state.setdefault("tickets_worked", {})
+    for t in keys:
+        if t not in deny:
+            worked[t] = worked.get(t, 0) + 1
+    given = state.setdefault("mrs_worked", [])
+    for u in MR_URL_RE.findall(text):
+        if u not in given:
+            given.append(u)
+
+def _note_git_work(state, line):
+    """Keys in the git commits, branches and pushes the session ran: the work itself names them."""
+    try:
+        content = (json.loads(line).get("message") or {}).get("content")
+    except Exception:
+        return
+    for c in content if isinstance(content, list) else []:
+        if isinstance(c, dict) and c.get("type") == "tool_use" and c.get("name") == "Bash":
+            command = str((c.get("input") or {}).get("command", ""))
+            if GIT_WORK_RE.search(command):
+                _note_worked(state, ticket_re().findall(command))
 
 def _note_mr_urls(state, text, key="mr_urls"):
     """Keep the MR links a session has dealt with, latest last, so the status line can name the
@@ -271,18 +309,37 @@ def pinned_tickets():
     return pins
 
 def primary_ticket(state):
-    """The ticket a session is filed under: a pinned one first, then the key typed most in prompts,
-    then a key in the title, then in Claude's replies, then in the branch name."""
+    """The ticket a session is filed under, from what the session worked on rather than what it
+    mentioned: a /ticket pin, else the ticket of the MRs it created, else its branch's, else the
+    ticket of an MR it was given to work on (in the request it opened with or a skill's or slash
+    command's arguments, as a review is), else a key it worked on (those same places, its own
+    commits and branches), else one in its title. A key only asked about along the way, or only named in
+    Claude's replies, files nothing; it stays searchable in the picker."""
     pinned = pinned_tickets().get(state["id"])
     if pinned is not None:
         return pinned
     tre = ticket_re()
-    titles = {k: 1 for k in tre.findall(state["ai_title"] + " " + state["custom_title"])}
-    for source in (state["tickets"], titles, state.get("tickets_assistant", {})):
+    deny = set(cfg()["ticket_deny"])
+    from . import mrs
+    def mr_tickets(urls):
+        # Oldest first, so on a tie the first MR wins: later ones tend to be side work.
+        found = Counter()
+        for url in urls:
+            for t in tre.findall((mrs.cached_url(url) or {}).get("title") or ""):
+                if t not in deny:
+                    found[t] += 1
+        return found
+    made = mr_tickets(state.get("created_mrs", []))
+    if made:
+        return made.most_common(1)[0][0]
+    m = tre.search(state["branch"] or "")
+    if m and m.group(0) not in deny:
+        return m.group(0)
+    titles = {k: 1 for k in tre.findall(state["ai_title"] + " " + state["custom_title"]) if k not in deny}
+    for source in (mr_tickets(state.get("mrs_worked", [])), state.get("tickets_worked", {}), titles):
         if source:
             return Counter(source).most_common(1)[0][0]
-    m = tre.search(state["branch"] or "")
-    return m.group(0) if m else ""
+    return ""
 
 def _shaped_prompt(state):
     """A readable stand-in for a session Claude never titled: the skill and what it was pointed at,

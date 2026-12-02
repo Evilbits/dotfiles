@@ -52,6 +52,11 @@ class CreatedMr(unittest.TestCase):
                     "python3 - <<'EOF'\nprint(\"it's\")\nEOF\nglab mr create --fill"):
             self.assertEqual(watch.created_mr("Bash", {"command": cmd}, {"stdout": URL}), URL, cmd)
 
+    def test_a_placeholder_link_in_the_output_is_not_an_mr(self):
+        # A hook that blocked `glab mr create` printed an example link (session 817dad1c, 2026-12).
+        out = "PreToolUse:Bash hook error: link !168 as [!168](https://gitlab.com/<group>/<project>/-/merge_requests/168)."
+        self.assertIsNone(watch.created_mr("Bash", {"command": "glab mr create --fill"}, out))
+
     def test_bash_record_of_an_updated_mr_is_not_a_created_one(self):
         resp = {"stdout": URL, "gitOperation": {"pr": {"number": 187, "url": URL, "action": "updated"}}}
         self.assertIsNone(watch.created_mr("Bash", {"command": "glab mr update 187"}, resp))
@@ -333,18 +338,48 @@ class Wake(unittest.TestCase):
         self.assertEqual(len(self.notes), 1)
         self.assertTrue(any(SID[:8] in l and "Cockpit: !187" in l for l in self.logs), self.logs)
 
-    def test_busy_or_typing_waits_and_notifies_once_then_continues(self):
+    def test_typing_waits_and_notifies_once_then_continues(self):
         self.live = {SID: {"status": "busy", "tmux": "s:@1.%5"}}
+        self.ready = "you typed there 30s ago"
         self.tick()
         self.comment()
         self.tick()
         self.live = {SID: {"status": "idle", "tmux": "s:@1.%5"}}
-        self.ready = "you typed there 30s ago"
         self.tick()
         self.assertEqual((self.typed, len(self.notes)), ([], 1))
         self.ready = None
         self.tick()
         self.assertEqual(len(self.typed), 1)
+
+    def test_a_session_mid_turn_that_nobody_touches_gets_the_prompt_queued(self):
+        # Claude Code queues what is typed during a turn and answers it after; a session that stayed
+        # busy held the prompt for good (!23101, 2026-12-02: "waits for !23101: mid-turn").
+        self.live = {SID: {"status": "busy", "tmux": "s:@1.%5"}}
+        self.tick()
+        self.comment()
+        self.tick()
+        self.tick()
+        self.assertEqual(len(self.typed), 1)
+        self.assertIn("!187 has activity", self.typed[0][1])
+
+    def test_a_busy_background_session_still_waits(self):
+        self.live = {SID: {"status": "busy", "kind": "bg"}}
+        self.tick()
+        self.comment()
+        self.tick()
+        self.assertEqual((self.typed, self.opened), ([], []))
+
+    def test_one_prompt_per_session_a_minute(self):
+        # Two MRs with news: the second prompt waits for the next minute rather than landing on the first.
+        watch.add(SID, gitlab.mr_ref(URL.replace("187", "188")))
+        self.live = {SID: {"status": "busy", "tmux": "s:@1.%5"}}
+        self.tick()
+        self.comment()
+        self.tick()
+        self.assertEqual(len(self.typed), 1)
+        self.tick()
+        self.assertEqual(len(self.typed), 2)
+        self.assertNotEqual(self.typed[0][1], self.typed[1][1])
 
     def test_closed_session_is_reopened_with_the_prompt(self):
         self.tick()

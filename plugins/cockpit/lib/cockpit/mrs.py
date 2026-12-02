@@ -37,6 +37,27 @@ def lookup_url(url):
         return None
     return _want(m.group(2) + "!" + m.group(3), {"project": m.group(2), "iid": int(m.group(3))})
 
+_read_cache = {}
+
+def cached_url(url):
+    """The cached MR behind a link without recording interest, for callers that run for every
+    session (the picker, the menu bar); a link never fetched is asked for once, so the next wake
+    fills it in. None until then, and for a link with nothing behind it."""
+    m = re.match(r"https://([^/]+)/(.+?)/-/merge_requests/(\d+)", url)
+    if not m:
+        return None
+    key = m.group(2) + "!" + m.group(3)
+    try:
+        stamp = os.stat(MRS).st_mtime
+    except OSError:
+        stamp = None
+    if _read_cache.get("path") != MRS or _read_cache.get("stamp") != stamp:
+        _read_cache.update(path=MRS, stamp=stamp, data=load_json(MRS))
+    entry = _read_cache["data"].get(key)
+    if entry is None:
+        return lookup_url(url)
+    return entry.get("mr")
+
 def session_mrs(state):
     """The MRs that came out of a session, newest first: the ones it created, then every link it
     dealt with that the token owner authored, else the latest one the user pasted, as a review

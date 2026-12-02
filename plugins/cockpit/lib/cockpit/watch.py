@@ -11,6 +11,8 @@ from .gitlab import MR_URL_RE
 
 WATCHES = os.path.join(STATE_DIR, "watches.json")
 MCP_SAVE_RE = re.compile(r"^mcp__.+__save_merge_request$")
+# A real MR link: a project path of path characters only, so an example such as <group>/<project> is no MR.
+REAL_MR_URL_RE = re.compile(r"https?://[^/\s]+/[\w.\-]+(?:/[\w.\-]+)*/-/merge_requests/\d+")
 
 def key(ref):
     return "%s!%d" % (ref["path"], ref["iid"])
@@ -179,7 +181,7 @@ def created_mr(tool_name, tool_input, tool_response):
             return pr["url"]
         if pr:
             return None
-        links = [m.group(0) for m in MR_URL_RE.finditer(str(resp.get("stdout", "")))]
+        links = [m.group(0) for m in REAL_MR_URL_RE.finditer(str(resp.get("stdout", "")))]
         return links[-1] if links else None
     if MCP_SAVE_RE.match(tool_name or "") and "merge_request_iid" not in tool_input:
         return _web_url(tool_response)
