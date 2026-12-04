@@ -50,3 +50,9 @@ Rules are **colocated with the projects they describe**, so they live in nested 
 - Read any other `.mdc` when its `globs` match a path being touched or its `description` matches the task (e.g. read `test-commands.mdc` before running tests).
 - Treat loaded rules as binding standards for the rest of the session. If a rule turns out to be missing context or wrong, say so and propose the fix to the rule file itself rather than working around it.
 
+
+## Length
+- Chat replies: the answer first, then stop. Aim for under 150 words unless I ask for detail.
+- Documents for other people: about 350 words on the main page. Put evidence, examples and alternatives on a separate page and link it.
+- Set the word budget before writing. When a review or new finding adds text, cut the same amount or move it to the detail page.
+- Why: nobody reads a long page, so anything past the budget is lost.
