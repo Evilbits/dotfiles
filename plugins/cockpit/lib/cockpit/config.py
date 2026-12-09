@@ -98,11 +98,26 @@ def cfg():
 def ticket_re():
     return re.compile(cfg()["ticket_pattern"])
 
+_alias = (None, {})
+
+def _alias_map():
+    """The continued-in map from the index cache. The cache is several MB and the picker resolves
+    hundreds of ids per open, so it is parsed again only when the file changes."""
+    global _alias
+    try:
+        st = os.stat(CACHE)
+    except OSError:
+        return {}
+    key = (st.st_mtime_ns, st.st_size)
+    if _alias[0] != key:
+        _alias = (key, load_json(CACHE).get("_alias", {}))
+    return _alias[1]
+
 def canonical(session_id):
     """A conversation can continue under a new id (a background job, a fork on resume, a compaction);
     the old transcript then carries a continued-in record. Every id in such a chain resolves to
     the newest one, so snoozes, live processes and picker rows all meet on one session."""
-    alias = load_json(CACHE).get("_alias", {})
+    alias = _alias_map()
     seen = set()
     while session_id in alias and session_id not in seen:
         seen.add(session_id)
