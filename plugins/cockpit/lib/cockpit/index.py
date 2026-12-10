@@ -304,9 +304,23 @@ def pinned_tickets():
     id (a compaction, a background job) is stored under the old one and must still be found; when
     both ids carry a pin the later entry in the file wins, since that is the later /ticket."""
     pins = {}
-    for sid, key in load_json(TICKETS).items():
+    for sid, key in _pin_file().items():
         pins[canonical(sid)] = key
     return pins
+
+_pins = (None, {})
+
+def _pin_file():
+    """The pin file as stored. The picker asks for every row, so it is read again only when it changes."""
+    global _pins
+    try:
+        st = os.stat(TICKETS)
+    except OSError:
+        return {}
+    key = (TICKETS, st.st_mtime_ns, st.st_size)
+    if _pins[0] != key:
+        _pins = (key, load_json(TICKETS))
+    return _pins[1]
 
 def primary_ticket(state):
     """The ticket a session is filed under, from what the session worked on rather than what it

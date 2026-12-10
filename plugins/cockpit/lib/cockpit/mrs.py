@@ -14,6 +14,7 @@ from .config import CACHE_DIR, load_json, updating_json
 MRS = os.path.join(CACHE_DIR, "mrs.json")
 FRESH = 120          # seconds a cached answer is served without a refresh
 FORGET = 3 * 86400   # branches not asked about for this long are dropped
+WANT_EVERY = 3600    # interest is written again only this long after it was last recorded
 
 def project_of_repo(repo_dir):
     """'group/sub/repo' from the origin remote, or ''."""
@@ -25,6 +26,12 @@ def _key(project, branch):
     return project + "#" + branch
 
 def _want(key, seed):
+    """The cached MR for key, recording the interest so the wake keeps refreshing it. Interest only
+    has to outlast FORGET, so an entry asked about lately is answered from the file without the
+    locked rewrite; the picker would otherwise rewrite the whole cache once per row."""
+    entry = _cached().get(key)
+    if entry is not None and time.time() - entry.get("wanted", 0) < WANT_EVERY:
+        return entry.get("mr")
     with updating_json(MRS) as data:
         entry = data.setdefault(key, dict(seed, checked=0))
         entry["wanted"] = time.time()
@@ -39,6 +46,17 @@ def lookup_url(url):
 
 _read_cache = {}
 
+def _cached():
+    """The MR cache as last written, parsed again only when the file changes."""
+    try:
+        st = os.stat(MRS)
+        stamp = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        stamp = None
+    if _read_cache.get("path") != MRS or _read_cache.get("stamp") != stamp:
+        _read_cache.update(path=MRS, stamp=stamp, data=load_json(MRS))
+    return _read_cache["data"]
+
 def cached_url(url):
     """The cached MR behind a link without recording interest, for callers that run for every
     session (the picker, the menu bar); a link never fetched is asked for once, so the next wake
@@ -46,14 +64,7 @@ def cached_url(url):
     m = re.match(r"https://([^/]+)/(.+?)/-/merge_requests/(\d+)", url)
     if not m:
         return None
-    key = m.group(2) + "!" + m.group(3)
-    try:
-        stamp = os.stat(MRS).st_mtime
-    except OSError:
-        stamp = None
-    if _read_cache.get("path") != MRS or _read_cache.get("stamp") != stamp:
-        _read_cache.update(path=MRS, stamp=stamp, data=load_json(MRS))
-    entry = _read_cache["data"].get(key)
+    entry = _cached().get(m.group(2) + "!" + m.group(3))
     if entry is None:
         return lookup_url(url)
     return entry.get("mr")
